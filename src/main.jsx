@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Sparkles, Laugh, RotateCw, Terminal, Copy, Check, WandSparkles, Mail } from "lucide-react";
+import { Sparkles, Laugh, RotateCw, Terminal, Copy, Check, WandSparkles, Mail, Users, CreditCard, Plus, Search } from "lucide-react";
 import "./styles.css";
 
 const API_URL = "http://localhost:8080/api/jokes";
@@ -14,6 +14,17 @@ function AdminPage() {
   const [password, setPassword] = useState("");
   const [currentUsername, setCurrentUsername] = useState(() => sessionStorage.getItem("adminUsername") || "");
   const [users, setUsers] = useState([]);
+  const [subscriptions, setSubscriptions] = useState([]);
+  const [activeEntity, setActiveEntity] = useState("users");
+  const [subscriptionPage, setSubscriptionPage] = useState({ number: 0, totalPages: 0, totalElements: 0 });
+  const [subscriptionEmail, setSubscriptionEmail] = useState("");
+  const [subscriptionSearch, setSubscriptionSearch] = useState("");
+  const [editingSubscriptionId, setEditingSubscriptionId] = useState(null);
+  const [editSubscriptionEmail, setEditSubscriptionEmail] = useState("");
+  const [editSubscriptionVerified, setEditSubscriptionVerified] = useState(false);
+  const [savingSubscriptionId, setSavingSubscriptionId] = useState(null);
+  const [deletingSubscriptionId, setDeletingSubscriptionId] = useState(null);
+  const [creatingSubscription, setCreatingSubscription] = useState(false);
   const [sessionReady, setSessionReady] = useState(() => !sessionStorage.getItem("adminToken"));
   const [loggingIn, setLoggingIn] = useState(false);
   const [loadingUsers, setLoadingUsers] = useState(false);
@@ -33,6 +44,28 @@ function AdminPage() {
     setToken("");
     setCurrentUsername("");
     setUsers([]);
+    setSubscriptions([]);
+  }
+
+  async function loadSubscriptions(jwt, page = subscriptionPage.number) {
+    setLoadingUsers(true);
+    setAdminError("");
+    try {
+      const response = await fetch(`${ADMIN_API_URL}/subscriptions?page=${page}&size=10&sort=id,desc`, {
+        headers: { Accept: "application/json", Authorization: `Bearer ${jwt}` },
+      });
+      const body = await response.text();
+      let data;
+      try { data = body ? JSON.parse(body) : null; } catch { data = null; }
+      if (!response.ok) {
+        if (response.status === 401) { clearSession(); throw new Error("Your admin session is invalid or has expired. Please log in again."); }
+        throw new Error(data?.error ?? data?.message ?? `Could not load subscriptions (HTTP ${response.status}).`);
+      }
+      setSubscriptions(Array.isArray(data) ? data : (data?.content ?? []));
+      setSubscriptionPage({ number: data?.number ?? page, totalPages: data?.totalPages ?? 1, totalElements: data?.totalElements ?? (data?.content?.length ?? 0) });
+    } catch (err) {
+      setAdminError(err instanceof TypeError ? "Couldn't reach the admin service. Check that the backend is running and allows requests from this page." : err.message || "Could not load subscriptions.");
+    } finally { setLoadingUsers(false); }
   }
 
   async function loadUsers(jwt) {
@@ -136,6 +169,51 @@ function AdminPage() {
     setEditUsername(user.username);
     setEditPassword("");
     setAdminError("");
+  }
+
+  function beginSubscriptionEdit(subscription) {
+    setEditingSubscriptionId(subscription.id);
+    setEditSubscriptionEmail(subscription.email);
+    setEditSubscriptionVerified(Boolean(subscription.verified));
+    setAdminError("");
+  }
+
+  async function saveSubscription(subscription) {
+    setSavingSubscriptionId(subscription.id);
+    setAdminError("");
+    try {
+      const response = await fetch(`${ADMIN_API_URL}/subscriptions/${subscription.id}`, {
+        method: "PUT", headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ email: editSubscriptionEmail.trim(), verified: editSubscriptionVerified }),
+      });
+      const body = await response.text(); let data;
+      try { data = body ? JSON.parse(body) : null; } catch { data = null; }
+      if (!response.ok) throw new Error(data?.error ?? data?.message ?? `Could not update subscription (HTTP ${response.status}).`);
+      setEditingSubscriptionId(null); await loadSubscriptions(token);
+    } catch (err) { setAdminError(err instanceof TypeError ? "Couldn't reach the admin service. Check the backend connection and try again." : err.message || "Could not update subscription."); }
+    finally { setSavingSubscriptionId(null); }
+  }
+
+  async function deleteSubscription(subscription) {
+    if (!window.confirm(`Delete subscription for “${subscription.email}”? This cannot be undone.`)) return;
+    setDeletingSubscriptionId(subscription.id); setAdminError("");
+    try {
+      const response = await fetch(`${ADMIN_API_URL}/subscriptions/${subscription.id}`, { method: "DELETE", headers: { Accept: "application/json", Authorization: `Bearer ${token}` } });
+      if (!response.ok) { const body = await response.text(); let data; try { data = body ? JSON.parse(body) : null; } catch { data = null; } throw new Error(data?.error ?? data?.message ?? `Could not delete subscription (HTTP ${response.status}).`); }
+      await loadSubscriptions(token);
+    } catch (err) { setAdminError(err instanceof TypeError ? "Couldn't reach the admin service. Check the backend connection and try again." : err.message || "Could not delete subscription."); }
+    finally { setDeletingSubscriptionId(null); }
+  }
+
+  async function createSubscription(event) {
+    event.preventDefault(); setCreatingSubscription(true); setAdminError("");
+    try {
+      const response = await fetch(`${ADMIN_API_URL}/subscriptions`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ email: subscriptionEmail.trim() }) });
+      const body = await response.text(); let data; try { data = body ? JSON.parse(body) : null; } catch { data = null; }
+      if (!response.ok) throw new Error(data?.error ?? data?.message ?? `Could not create subscription (HTTP ${response.status}).`);
+      setSubscriptionEmail(""); setSubscriptionPage((current) => ({ ...current, number: 0 })); await loadSubscriptions(token, 0);
+    } catch (err) { setAdminError(err instanceof TypeError ? "Couldn't reach the admin service. Check the backend connection and try again." : err.message || "Could not create subscription."); }
+    finally { setCreatingSubscription(false); }
   }
 
   async function saveUser(user) {
@@ -281,25 +359,33 @@ function AdminPage() {
       ) : !sessionReady ? (
         <section className="admin-card" role="status"><p className="admin-empty">Restoring your admin session...</p></section>
       ) : (
-        <section className="admin-card users-card" aria-labelledby="admin-users-title">
+        <section className="admin-workspace" aria-label="Administration workspace">
+          <aside className="admin-sidebar" aria-label="Admin entities">
+            <span className="mini-label">WORKSPACE</span>
+            <p className="admin-sidebar-title">Manage</p>
+            <button className={`entity-nav-item ${activeEntity === "users" ? "active" : ""}`} type="button" onClick={() => { setActiveEntity("users"); loadUsers(token); }}><Users size={16} /> Admin users <span>{users.length}</span></button>
+            <button className={`entity-nav-item ${activeEntity === "subscriptions" ? "active" : ""}`} type="button" onClick={() => { setActiveEntity("subscriptions"); loadSubscriptions(token, 0); }}><CreditCard size={16} /> Subscriptions <span>{subscriptionPage.totalElements || subscriptions.length}</span></button>
+            <div className="sidebar-future"><span className="mini-label">MORE ENTITIES</span><p>New management screens will appear here.</p></div>
+          </aside>
+          <section className="admin-card users-card" aria-labelledby="admin-users-title">
           <div className="users-heading">
             <div>
-              <span className="mini-label">ADMINISTRATION</span>
-              <h2 id="admin-users-title">Admin users</h2>
+              <span className="mini-label">ADMINISTRATION / {activeEntity === "users" ? "USERS" : "SUBSCRIPTIONS"}</span>
+              <h2 id="admin-users-title">{activeEntity === "users" ? "Admin users" : "Subscriptions"}</h2>
             </div>
             <div className="users-actions">
-              <button className="admin-secondary-button" type="button" onClick={() => loadUsers(token)} disabled={loadingUsers}>
+              <button className="admin-secondary-button" type="button" onClick={() => activeEntity === "users" ? loadUsers(token) : loadSubscriptions(token)} disabled={loadingUsers}>
                 {loadingUsers ? <RotateCw className="spin" size={15} /> : <RotateCw size={15} />} Refresh
               </button>
               <button className="admin-secondary-button" type="button" onClick={logout}>Log out</button>
             </div>
           </div>
           {adminError && <p className="admin-message failure" role="alert">{adminError}</p>}
-          {loadingUsers && users.length === 0 ? (
+          {activeEntity === "users" && loadingUsers && users.length === 0 ? (
             <p className="admin-empty" role="status">Loading users...</p>
-          ) : users.length === 0 ? (
+          ) : activeEntity === "users" && users.length === 0 ? (
             <p className="admin-empty">No admin users found.</p>
-          ) : (
+          ) : activeEntity === "users" ? (
             <div className="users-table-wrap">
               <table className="users-table">
                 <thead><tr><th>Admin user</th><th>Created</th><th>Last updated</th><th>Actions</th></tr></thead>
@@ -334,8 +420,21 @@ function AdminPage() {
                 ))}</tbody>
               </table>
             </div>
-          )}
-          <form className="create-user-form" onSubmit={createUser}>
+          ) : null}
+          {activeEntity === "subscriptions" && <>
+            <div className="subscription-toolbar">
+              <p>{subscriptionPage.totalElements} {subscriptionPage.totalElements === 1 ? "subscriber" : "subscribers"} in your audience</p>
+              <label className="subscription-search"><Search size={15} /><input type="search" placeholder="Filter this page" value={subscriptionSearch} onChange={(event) => setSubscriptionSearch(event.target.value)} /></label>
+            </div>
+            {loadingUsers && subscriptions.length === 0 ? <p className="admin-empty" role="status">Loading subscriptions...</p> : subscriptions.length === 0 ? <p className="admin-empty">No subscriptions found.</p> : <div className="users-table-wrap"><table className="users-table"><thead><tr><th>Email address</th><th>Status</th><th>Actions</th></tr></thead><tbody>{subscriptions.filter((item) => item.email?.toLowerCase().includes(subscriptionSearch.trim().toLowerCase())).map((item) => <tr key={item.id}>
+              <td>{editingSubscriptionId === item.id ? <input className="inline-edit-input" aria-label="Subscription email" type="email" value={editSubscriptionEmail} onChange={(event) => setEditSubscriptionEmail(event.target.value)} /> : item.email}</td>
+              <td>{editingSubscriptionId === item.id ? <label className="verified-toggle"><input type="checkbox" checked={editSubscriptionVerified} onChange={(event) => setEditSubscriptionVerified(event.target.checked)} /> Verified</label> : <span className={`status-pill ${item.verified ? "verified" : "pending"}`}><span />{item.verified ? "Verified" : "Pending"}</span>}</td>
+              <td className="user-actions-cell">{editingSubscriptionId === item.id ? <><button className="row-action-button" type="button" onClick={() => saveSubscription(item)} disabled={savingSubscriptionId === item.id || !editSubscriptionEmail.trim()}>{savingSubscriptionId === item.id ? "Saving..." : "Save"}</button><button className="row-action-button muted" type="button" onClick={() => setEditingSubscriptionId(null)} disabled={savingSubscriptionId === item.id}>Cancel</button></> : <><button className="row-action-button" type="button" onClick={() => beginSubscriptionEdit(item)} disabled={deletingSubscriptionId === item.id}>Edit</button><button className="row-action-button danger" type="button" onClick={() => deleteSubscription(item)} disabled={deletingSubscriptionId === item.id}>{deletingSubscriptionId === item.id ? "Deleting..." : "Delete"}</button></>}</td>
+            </tr>)}</tbody></table></div>}
+            {subscriptionPage.totalPages > 1 && <div className="pagination"><span>Page {subscriptionPage.number + 1} of {subscriptionPage.totalPages}</span><div><button className="admin-secondary-button" type="button" disabled={loadingUsers || subscriptionPage.number <= 0} onClick={() => loadSubscriptions(token, subscriptionPage.number - 1)}>Previous</button><button className="admin-secondary-button" type="button" disabled={loadingUsers || subscriptionPage.number + 1 >= subscriptionPage.totalPages} onClick={() => loadSubscriptions(token, subscriptionPage.number + 1)}>Next</button></div></div>}
+            <form className="create-user-form" onSubmit={createSubscription}><div className="create-user-heading"><span className="mini-label">AUDIENCE MANAGEMENT</span><h3>Add subscription</h3></div><div className="create-user-fields subscription-create-fields"><label><span>EMAIL ADDRESS</span><input type="email" required maxLength={254} value={subscriptionEmail} onChange={(event) => setSubscriptionEmail(event.target.value)} disabled={creatingSubscription} /></label><button className="subscribe-button create-user-button" type="submit" disabled={creatingSubscription}>{creatingSubscription ? <><RotateCw className="spin" size={15} /> Adding...</> : <><Plus size={15} /> Add subscriber</>}</button></div></form>
+          </>}
+          {activeEntity === "users" && <form className="create-user-form" onSubmit={createUser}>
             <div className="create-user-heading">
               <span className="mini-label">ACCOUNT MANAGEMENT</span>
               <h3>Create admin user</h3>
@@ -372,7 +471,8 @@ function AdminPage() {
               </button>
             </div>
             <p className="create-user-hint">Passwords must be at least 12 characters.</p>
-          </form>
+          </form>}
+        </section>
         </section>
       )}
     </section>
