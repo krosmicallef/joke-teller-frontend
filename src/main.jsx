@@ -15,8 +15,11 @@ function AdminPage() {
   const [currentUsername, setCurrentUsername] = useState(() => sessionStorage.getItem("adminUsername") || "");
   const [users, setUsers] = useState([]);
   const [subscriptions, setSubscriptions] = useState([]);
+  const [jokes, setJokes] = useState([]);
   const [activeEntity, setActiveEntity] = useState("users");
   const [subscriptionPage, setSubscriptionPage] = useState({ number: 0, totalPages: 0, totalElements: 0 });
+  const [jokePage, setJokePage] = useState({ number: 0, totalPages: 0, totalElements: 0 });
+  const [deletingJokeId, setDeletingJokeId] = useState(null);
   const [subscriptionEmail, setSubscriptionEmail] = useState("");
   const [subscriptionSearch, setSubscriptionSearch] = useState("");
   const [editingSubscriptionId, setEditingSubscriptionId] = useState(null);
@@ -45,6 +48,46 @@ function AdminPage() {
     setCurrentUsername("");
     setUsers([]);
     setSubscriptions([]);
+    setJokes([]);
+  }
+
+  async function loadJokes(jwt, page = jokePage.number) {
+    setLoadingUsers(true);
+    setAdminError("");
+    try {
+      const response = await fetch(`${ADMIN_API_URL}/jokes?page=${page}&size=20&sort=id,desc`, {
+        headers: { Accept: "application/json", Authorization: `Bearer ${jwt}` },
+      });
+      const body = await response.text();
+      let data;
+      try { data = body ? JSON.parse(body) : null; } catch { data = null; }
+      if (!response.ok) {
+        if (response.status === 401) { clearSession(); throw new Error("Your admin session is invalid or has expired. Please log in again."); }
+        throw new Error(data?.error ?? data?.message ?? `Could not load jokes (HTTP ${response.status}).`);
+      }
+      setJokes(Array.isArray(data) ? data : (data?.content ?? []));
+      setJokePage({ number: data?.number ?? page, totalPages: data?.totalPages ?? 1, totalElements: data?.totalElements ?? (data?.content?.length ?? 0) });
+    } catch (err) {
+      setAdminError(err instanceof TypeError ? "Couldn't reach the admin service. Check that the backend is running and allows requests from this page." : err.message || "Could not load jokes.");
+    } finally { setLoadingUsers(false); }
+  }
+
+  async function deleteJoke(joke) {
+    const text = joke.joke ?? joke.content ?? joke.text ?? "this joke";
+    if (!window.confirm(`Delete this joke?\n\n“${text}”\n\nThis cannot be undone.`)) return;
+    setDeletingJokeId(joke.id);
+    setAdminError("");
+    try {
+      const response = await fetch(`${ADMIN_API_URL}/jokes/${joke.id}`, { method: "DELETE", headers: { Accept: "application/json", Authorization: `Bearer ${token}` } });
+      if (!response.ok) {
+        const body = await response.text(); let data;
+        try { data = body ? JSON.parse(body) : null; } catch { data = null; }
+        throw new Error(data?.error ?? data?.message ?? `Could not delete joke (HTTP ${response.status}).`);
+      }
+      const nextPage = jokes.length === 1 && jokePage.number > 0 ? jokePage.number - 1 : jokePage.number;
+      await loadJokes(token, nextPage);
+    } catch (err) { setAdminError(err instanceof TypeError ? "Couldn't reach the admin service. Check the backend connection and try again." : err.message || "Could not delete joke."); }
+    finally { setDeletingJokeId(null); }
   }
 
   async function loadSubscriptions(jwt, page = subscriptionPage.number) {
@@ -365,16 +408,17 @@ function AdminPage() {
             <p className="admin-sidebar-title">Manage</p>
             <button className={`entity-nav-item ${activeEntity === "users" ? "active" : ""}`} type="button" onClick={() => { setActiveEntity("users"); loadUsers(token); }}><Users size={16} /> Admin users <span>{users.length}</span></button>
             <button className={`entity-nav-item ${activeEntity === "subscriptions" ? "active" : ""}`} type="button" onClick={() => { setActiveEntity("subscriptions"); loadSubscriptions(token, 0); }}><CreditCard size={16} /> Subscriptions <span>{subscriptionPage.totalElements || subscriptions.length}</span></button>
+            <button className={`entity-nav-item ${activeEntity === "jokes" ? "active" : ""}`} type="button" onClick={() => { setActiveEntity("jokes"); loadJokes(token, 0); }}><Laugh size={16} /> Jokes <span>{jokePage.totalElements || jokes.length}</span></button>
             <div className="sidebar-future"><span className="mini-label">MORE ENTITIES</span><p>New management screens will appear here.</p></div>
           </aside>
           <section className="admin-card users-card" aria-labelledby="admin-users-title">
           <div className="users-heading">
             <div>
-              <span className="mini-label">ADMINISTRATION / {activeEntity === "users" ? "USERS" : "SUBSCRIPTIONS"}</span>
-              <h2 id="admin-users-title">{activeEntity === "users" ? "Admin users" : "Subscriptions"}</h2>
+              <span className="mini-label">ADMINISTRATION / {activeEntity.toUpperCase()}</span>
+              <h2 id="admin-users-title">{activeEntity === "users" ? "Admin users" : activeEntity === "subscriptions" ? "Subscriptions" : "Jokes"}</h2>
             </div>
             <div className="users-actions">
-              <button className="admin-secondary-button" type="button" onClick={() => activeEntity === "users" ? loadUsers(token) : loadSubscriptions(token)} disabled={loadingUsers}>
+              <button className="admin-secondary-button" type="button" onClick={() => activeEntity === "users" ? loadUsers(token) : activeEntity === "subscriptions" ? loadSubscriptions(token) : loadJokes(token)} disabled={loadingUsers}>
                 {loadingUsers ? <RotateCw className="spin" size={15} /> : <RotateCw size={15} />} Refresh
               </button>
               <button className="admin-secondary-button" type="button" onClick={logout}>Log out</button>
@@ -421,6 +465,11 @@ function AdminPage() {
               </table>
             </div>
           ) : null}
+          {activeEntity === "jokes" && <>
+            <div className="subscription-toolbar"><p>{jokePage.totalElements} {jokePage.totalElements === 1 ? "joke" : "jokes"} in your collection · 20 per page</p></div>
+            {loadingUsers && jokes.length === 0 ? <p className="admin-empty" role="status">Loading jokes...</p> : jokes.length === 0 ? <p className="admin-empty">No jokes found.</p> : <div className="users-table-wrap"><table className="users-table jokes-table"><thead><tr><th>Joke</th><th>Prompt</th><th>Created</th><th>Actions</th></tr></thead><tbody>{jokes.map((item) => <tr key={item.id}><td className="joke-cell">{item.joke ?? item.content ?? item.text ?? "—"}</td><td>{item.prompt ?? "—"}</td><td>{item.createdAt ? new Date(item.createdAt).toLocaleString() : "—"}</td><td className="user-actions-cell"><button className="row-action-button danger" type="button" onClick={() => deleteJoke(item)} disabled={deletingJokeId === item.id}>{deletingJokeId === item.id ? "Deleting..." : "Delete"}</button></td></tr>)}</tbody></table></div>}
+            {jokePage.totalPages > 1 && <div className="pagination"><span>Page {jokePage.number + 1} of {jokePage.totalPages}</span><div><button className="admin-secondary-button" type="button" disabled={loadingUsers || jokePage.number <= 0} onClick={() => loadJokes(token, jokePage.number - 1)}>Previous</button><button className="admin-secondary-button" type="button" disabled={loadingUsers || jokePage.number + 1 >= jokePage.totalPages} onClick={() => loadJokes(token, jokePage.number + 1)}>Next</button></div></div>}
+          </>}
           {activeEntity === "subscriptions" && <>
             <div className="subscription-toolbar">
               <p>{subscriptionPage.totalElements} {subscriptionPage.totalElements === 1 ? "subscriber" : "subscribers"} in your audience</p>
