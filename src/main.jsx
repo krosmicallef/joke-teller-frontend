@@ -146,7 +146,11 @@ function AdminPage() {
       setSessionReady(true);
       return;
     }
-    loadUsers(token).finally(() => setSessionReady(true));
+    Promise.all([
+      loadUsers(token),
+      loadSubscriptions(token, 0),
+      loadJokes(token, 0),
+    ]).finally(() => setSessionReady(true));
   }, []);
 
   async function login(event) {
@@ -174,7 +178,11 @@ function AdminPage() {
       setToken(data.token);
       setCurrentUsername(username.trim());
       setPassword("");
-      await loadUsers(data.token);
+      await Promise.all([
+        loadUsers(data.token),
+        loadSubscriptions(data.token, 0),
+        loadJokes(data.token, 0),
+      ]);
     } catch (err) {
       setAdminError(err instanceof TypeError
         ? "Couldn't reach the admin service. Check that the backend is running and allows requests from this page."
